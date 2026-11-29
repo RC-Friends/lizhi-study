@@ -31,20 +31,39 @@ export function questionState(q) {
     options: Object.fromEntries(Object.entries(q.options).map(([label, text]) => [label, replace(text)])) };
 }
 
+const IMAGE_MIMES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
+
+async function readQuestionImageDataUri(image, imagesPath, resources) {
+  const bytes = resources ? await resources.image(image.path) : await fs.readFile(resolveQuestionImage(image.path, imagesPath));
+  const mime = IMAGE_MIMES[path.extname(image.path).toLowerCase()] || 'image/png';
+  return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
 export async function multimodalContent(q, imagesPath, resources) {
   const content = [{ type: 'text', text: JSON.stringify(questionState(q), null, 2) }];
-  const mimes = { '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
   for (const [index, image] of questionImages(q).entries()) {
-    const bytes = resources ? await resources.image(image.path) : await fs.readFile(resolveQuestionImage(image.path, imagesPath));
     content.push({ type: 'text', text: `图片 ${index + 1}，位置：${image.role}。` });
-    content.push({ type: 'image_url', image_url: { url: `data:${mimes[path.extname(image.path)] || 'image/png'};base64,${bytes.toString('base64')}`, detail: 'high' } });
+    content.push({ type: 'image_url', image_url: { url: await readQuestionImageDataUri(image, imagesPath, resources), detail: 'high' } });
   }
   return content;
 }
 
+/** 构造兼容 BIGAI GS1 原生多模态协议的 state 图文数组，仅包含题面/材料/选项图片。 */
+export async function jevMultimodalState(q, imagesPath, resources) {
+  const state = [{ type: 'text', text: JSON.stringify(questionState(q), null, 2) }];
+  for (const [index, image] of questionImages(q).entries()) {
+    state.push({ type: 'text', text: `\n图片 ${index + 1}，位置：${image.role}。` });
+    state.push({ type: 'image', image: await readQuestionImageDataUri(image, imagesPath, resources) });
+  }
+  return state;
+}
+
 async function requestJson(endpoint, config, body, signal, fetcher) {
+  if (!config.baseUrl) throw new ProviderError('模型服务地址尚未配置。', 'provider_not_configured');
+  if (config.authRequired !== false && !config.key) throw new ProviderError('模型服务密钥尚未配置。', 'provider_not_configured');
+  const headers = { 'Content-Type': 'application/json', ...(config.authRequired !== false && config.key ? { Authorization: `Bearer ${config.key}` } : {}) };
   const response = await fetcher(`${config.baseUrl}/${endpoint}`, {
-    method: 'POST', headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
+    method: 'POST', headers,
     body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(config.timeout || 120000)]),
   });
   if (!response.ok) {
@@ -213,8 +232,9 @@ export async function runLlm(q, config, context) {
   return { choice: tool.arguments.choice, tool, model: second.model || model, explanation, visualAssisted: false };
 }
 
-export function jevRequest(q, model, visualDescription = '') {
-  return { model, state: { ...questionState(q), ...(visualDescription ? { visual_transcription: visualDescription } : {}) },
+export function jevRequest(q, model, visualDescription = '', multimodalState = null) {
+  const state = multimodalState || { ...questionState(q), ...(visualDescription ? { visual_transcription: visualDescription } : {}) };
+  return { model, state,
     questions: { answer: { type: 'choice', instructions: '独立解答这道中国公务员行测单选题，从给定选项中选择唯一最恰当的一项。仅依据题面与材料，不假设任何未提供的参考答案。', criteria: questionState(q).options } } };
 }
 export function validateJevResponse(body, options) {
@@ -229,21 +249,28 @@ export function validateJevResponse(body, options) {
 }
 
 export async function runJev(q, config, context) {
-  let visualDescription = '', visualAssisted = questionImages(q).length > 0;
-  if (visualAssisted) {
-    if (!config.vision.enabled) throw new ProviderError('JEV 只支持文本，此题需要启用视觉转写助手。', 'vision_unavailable');
-    context.emit('phase', { phase: 'transcribing', label: '视觉助手正在转写题图（不是 JEV 推理）' });
-    const result = await streamCompletion(config.vision, { max_tokens: config.vision.maxTokens || 8192,
-      messages: [{ role: 'system', content: '只准确转写图片中的题目数据、图形结构、相对位置、数量、方向及各选项区别。不要解题，不要选择答案，不要输出内部思考。不确定的图形细节必须明确标记。图片编号须保留。用中文。' }, { role: 'user', content: await multimodalContent(q, config.imagesPath, config.questionResources) }] },
-    { ...context, onText: text => context.emit('transcription', { text }) });
-    visualDescription = result.content;
-    if (!visualDescription.trim()) throw new ProviderError('视觉助手未能转写图片。');
+  const hasImages = questionImages(q).length > 0;
+  const nativeVision = Boolean(config.jev.vision);
+  let visualDescription = '', visualAssisted = false, multimodalState = null;
+  if (hasImages) {
+    if (nativeVision) {
+      multimodalState = await jevMultimodalState(q, config.imagesPath || config.jev.imagesPath, config.questionResources || config.jev.questionResources);
+    } else {
+      if (!config.vision?.enabled) throw new ProviderError('当前决策模型未开启图片输入，此题需要启用视觉转写助手。', 'vision_unavailable');
+      visualAssisted = true;
+      context.emit('phase', { phase: 'transcribing', label: '视觉助手正在转写题图（不是 JEV 推理）' });
+      const result = await streamCompletion(config.vision, { max_tokens: config.vision.maxTokens || 8192,
+        messages: [{ role: 'system', content: '只准确转写图片中的题目数据、图形结构、相对位置、数量、方向及各选项区别。不要解题，不要选择答案，不要输出内部思考。不确定的图形细节必须明确标记。图片编号须保留。用中文。' }, { role: 'user', content: await multimodalContent(q, config.imagesPath, config.questionResources) }] },
+      { ...context, onText: text => context.emit('transcription', { text }) });
+      visualDescription = result.content;
+      if (!visualDescription.trim()) throw new ProviderError('视觉助手未能转写图片。');
+    }
   }
-  context.emit('phase', { phase: 'deciding', label: 'JEV 正在对所有选项作结构化决策' });
-  const response = await requestJson('systemone', config.jev, jevRequest(q, config.jev.model, visualDescription), context.signal, context.fetcher || fetch);
+  context.emit('phase', { phase: 'deciding', label: '决策模型正在对所有选项作结构化决策' });
+  const response = await requestJson('systemone', config.jev, jevRequest(q, config.jev.model, visualDescription, multimodalState), context.signal, context.fetcher || fetch);
   const result = validateJevResponse(await response.json(), q.options);
   return { ...result, visualAssisted, visualDescription, explanation: '',
-    note: 'JEV 仅返回结构化决策与概率，不生成文本。' };
+    note: '决策模型仅返回结构化决策与概率，不生成文本。' };
 }
 
 export async function runDemo(q, mode, context) {

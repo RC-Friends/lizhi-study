@@ -44,7 +44,7 @@ SeaweedFS 以私有 S3 bucket 保存 `question-resources/<version>/` 下的题�
 | `GET/POST /api/matches/:id/coach` | 交卷后的私有陪练 |
 | `GET /api/health`、`GET /api/health/live` | 依赖就绪检查与进程存活检查 |
 
-JEV 使用原生 `/systemone` Choice 接口。它的文本决策输入和可选视觉转写分别配置，模型不会收到参考答案、解析或人类选项。相关公开接口资料保存在 `docs/references/`。
+JEV 决策模式使用原生 `/systemone` Choice 接口，兼容 TypeSafe JEV 与自托管 BIGAI GS1。支持可选免密钥自托管服务；带图题可在原生多模态直传（仅含题面/材料/选项图片）与独立视觉转写助手之间切换，模型不会收到参考答案、解析或人类选项。相关公开接口与自托管部署资料保存在 `docs/references/`。
 
 ## 统计刷新与缓存一致性
 

@@ -89,12 +89,12 @@ function Lobby({ catalog, onStart, busy, error, onRules }) {
       <div className="opponent-grid">{['llm', 'jev'].map(id => {
         const p = catalog.providers[id], selected = mode === id, Icon = id === 'llm' ? BrainCircuit : Zap;
         return <button key={id} className={`opponent-card ${selected ? 'selected' : ''}`} onClick={() => setMode(id)} aria-pressed={selected}>
-          <span className={`opponent-icon ${id}`}><Icon size={25} /></span><div className="opponent-info"><div className="opponent-name">{id === 'llm' ? '多模态 LLM' : 'JEV 决策模型'}<span className={`mini-pill ${p.ready ? 'ready' : 'pending'}`}>{p.ready ? '已接入' : '待接入'}</span></div><p>{id === 'llm' ? '看图理解 · 流式讲解 · 工具交卷' : '文本决策 · 选项概率 · 视觉辅助可选'}</p><code>{p.model}</code></div><span className="radio-circle">{selected && <span />}</span>
+          <span className={`opponent-icon ${id}`}><Icon size={25} /></span><div className="opponent-info"><div className="opponent-name">{id === 'llm' ? '多模态 LLM' : 'JEV 决策模型'}<span className={`mini-pill ${p.ready ? 'ready' : 'pending'}`}>{p.ready ? '已接入' : '待接入'}</span></div><p>{id === 'llm' ? '看图理解 · 流式讲解 · 工具交卷' : '原生决策 · 选项概率 · 兼容 JEV / GS1'}</p><code>{p.model}</code></div><span className="radio-circle">{selected && <span />}</span>
         </button>;
       })}</div>
       {demo && <div className="inline-notice demo-notice"><Sparkles size={17} /><span>正在体验演示流程，不调用真实模型。演示成绩不用于能力比较。</span></div>}
-      {!demo && !provider.ready && <div className="inline-notice"><LockKeyhole size={17} /><span>JEV 选手尚未连接。可以开启演示模式体验，或先与多模态 LLM 对战。</span></div>}
-      {mode === 'jev' && canUseImages && images !== 'text' && <div className="inline-notice"><ScanEye size={17} /><span>含图题先由视觉助手转写，再交给 JEV 决策。战报会标记“视觉辅助”。</span></div>}
+      {!demo && !provider.ready && <div className="inline-notice"><LockKeyhole size={17} /><span>{mode === 'jev' ? 'JEV 决策模型尚未连接' : 'LLM 选手尚未连接'}。可以开启演示模式体验，或在站点管理中配置服务。</span></div>}
+      {mode === 'jev' && canUseImages && images !== 'text' && <div className="inline-notice"><ScanEye size={17} /><span>{provider.nativeVision ? '含图题将直接提交给支持原生多模态的决策模型（如 BIGAI GS1）。' : '含图题先由视觉助手转写，再交给 JEV 决策。战报会标记“视觉辅助”。'}</span></div>}
 
       <div className="setup-divider" /><div className="field-heading"><h3>想在哪些模块交锋？</h3><button className="text-button" onClick={() => setModules(modules.length === catalog.bank.modules.length ? [] : catalog.bank.modules.map(m => m.name))}>{modules.length === catalog.bank.modules.length ? '取消全选' : '选择全部'}</button></div>
       <div className="module-chips">{catalog.bank.modules.map(module => <button key={module.name} aria-pressed={modules.includes(module.name)} onClick={() => toggleModule(module.name)} className={`module-chip ${modules.includes(module.name) ? 'selected' : ''}`}>{modules.includes(module.name) ? <Check size={15} /> : <Plus size={15} />}{module.name}<span>{nf.format(module.count)}</span></button>)}</div>
