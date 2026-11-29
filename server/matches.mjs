@@ -180,7 +180,7 @@ export class MatchService {
     if (input.demo !== undefined && typeof input.demo !== 'boolean') throw new HttpError(400, '演示设置无效。');
     const demo = mode !== 'practice' && input.demo === true;
     const catalog = providerCatalog(this.config);
-    if (mode !== 'practice' && !demo && !catalog[mode].ready) throw new HttpError(409, `${mode === 'jev' ? 'JEV' : 'LLM'} 尚未配置服务端密钥。可先体验演示流程。`, 'provider_not_configured');
+    if (mode !== 'practice' && !demo && !catalog[mode].ready) throw new HttpError(409, `${mode === 'jev' ? 'JEV 决策模型' : 'LLM'} 尚未完成服务配置。可先体验演示流程。`, 'provider_not_configured');
     const scope = input.scope || 'all';
     if (!['all', 'unseen', 'wrong', 'bookmarked', 'smart'].includes(scope) || (scope !== 'all' && allowedQuestionIds === null)) throw new HttpError(400, '练习范围无效，请重新组卷。');
     const settings = { mode, demo, scope, modules: input.modules, count: input.count, source: input.source || 'all', images: input.images || 'mixed' };

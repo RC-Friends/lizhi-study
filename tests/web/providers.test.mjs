@@ -154,3 +154,65 @@ test('JEV validates all option probabilities and confidence', () => {
   body.answers.answer.confidence = 5;
   assert.throws(() => validateJevResponse(body, question.options), /置信度/);
 });
+test('self-hosted GS1 supports no-auth System One requests and rejects missing keys when auth is required', async () => {
+  let sent;
+  const gs1Config = {
+    ...config,
+    jev: { baseUrl: 'http://127.0.0.1:8000/v1', key: '', model: 'bigai/GS1-4B', authRequired: false, vision: false, timeout: 1000 },
+  };
+  const response = await runJev(question, gs1Config, {
+    signal: new AbortController().signal,
+    emit: () => {},
+    fetcher: async (url, options) => {
+      sent = { url, headers: options.headers, body: JSON.parse(options.body) };
+      return Response.json({ model: 'bigai/GS1-4B', answers: { answer: { type: 'choice', choice: 'D', probabilities: { A: .05, B: .05, C: .1, D: .8 }, confidence: .7333 } } });
+    },
+  });
+  assert.equal(sent.url, 'http://127.0.0.1:8000/v1/systemone');
+  assert.equal(Object.hasOwn(sent.headers, 'Authorization'), false);
+  assert.equal(sent.body.model, 'bigai/GS1-4B');
+  assert.ok(!JSON.stringify(sent.body).includes('GOLD_SECRET'));
+  assert.equal(response.choice, 'D'); assert.equal(response.model, 'bigai/GS1-4B');
+  await assert.rejects(
+    runJev(question, { ...config, jev: { ...gs1Config.jev, authRequired: true } }, {
+      signal: new AbortController().signal, emit: () => {}, fetcher: async () => { throw new Error('Should not fetch without key'); },
+    }),
+    error => error.code === 'provider_not_configured',
+  );
+});
+test('native-vision GS1 sends inline base64 image state directly without vision helper or analysis images', async t => {
+  const imagesPath = fs.mkdtempSync(path.join(os.tmpdir(), 'xingce-gs1-vision-'));
+  t.after(() => fs.rmSync(imagesPath, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(imagesPath, 'diagram.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'));
+  const actualPath = 'assets/images/diagram.png';
+  const imageQuestion = { ...question, stem: `观察图形。![图](${actualPath})`,
+    images: [{ role: 'stem', path: actualPath }, { role: 'analysis', path: 'assets/images/DO_NOT_READ.png' }] };
+  const calls = [], events = [];
+  const gs1Config = {
+    ...config, imagesPath,
+    vision: { ...config.vision, enabled: false, key: '' },
+    jev: { baseUrl: 'http://127.0.0.1:8000/v1', key: '', model: 'bigai/GS1-4B', authRequired: false, vision: true, timeout: 1000 },
+  };
+  const response = await runJev(imageQuestion, gs1Config, {
+    signal: new AbortController().signal,
+    emit: (type, data) => events.push({ type, data }),
+    fetcher: async (url, request) => {
+      calls.push({ url, headers: request.headers, body: JSON.parse(request.body) });
+      return Response.json({ model: 'bigai/GS1-4B', answers: { answer: { type: 'choice', choice: 'D', probabilities: { A: .1, B: .1, C: .1, D: .7 }, confidence: .6 } } });
+    },
+  });
+  assert.equal(calls.length, 1, 'native multimodal GS1 must skip the separate vision helper');
+  assert.equal(calls[0].url, 'http://127.0.0.1:8000/v1/systemone');
+  assert.equal(Object.hasOwn(calls[0].headers, 'Authorization'), false);
+  const state = calls[0].body.state;
+  assert.ok(Array.isArray(state));
+  const imageItems = state.filter(item => item.type === 'image');
+  assert.equal(imageItems.length, 1);
+  assert.deepEqual(Object.keys(imageItems[0]).sort(), ['image', 'type']);
+  assert.ok(imageItems[0].image.startsWith('data:image/png;base64,'));
+  assert.ok(!JSON.stringify(calls[0].body).includes('GOLD_SECRET'));
+  assert.ok(!JSON.stringify(calls[0].body).includes('DO_NOT_READ'));
+  assert.equal(response.visualAssisted, false);
+  assert.equal(response.visualDescription, '');
+  assert.equal(events.some(event => event.type === 'transcription'), false);
+});

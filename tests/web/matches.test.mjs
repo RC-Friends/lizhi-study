@@ -303,6 +303,28 @@ test('JEV retains its submit-then-decide flow', async () => {
   service.submit(match, { index: 0, choice: 'D' }); await service.jobs.get(match.id).task;
   assert.equal(calls, 1); assert.equal(service.snapshot(match).current.phase, 'revealed');
 });
+test('no-auth native-vision GS1 can run visual JEV matches without API key or vision helper', async () => {
+  let calls = 0;
+  const visualQuestion = { ...question, id: 'gs1_visual', images: [{ role: 'stem', path: 'assets/images/test.png' }] };
+  const gs1Config = {
+    ...config,
+    vision: { ...config.vision, enabled: false, key: '' },
+    jev: { baseUrl: 'http://127.0.0.1:8000/v1', key: '', model: 'bigai/GS1-4B', enabled: true, authRequired: false, vision: true, timeout: 1000 },
+  };
+  const service = new MatchService(new QuestionBank('', [visualQuestion]), gs1Config, {
+    persist: false,
+    providers: { jev: async () => { calls++; return { ...result('D'), model: 'bigai/GS1-4B', confidence: 0.75, probabilities: { A: .05, B: .05, C: .1, D: .8 }, visualAssisted: false }; } },
+  });
+  const created = service.create({ ...settings, mode: 'jev', images: 'visual' });
+  const match = service.authenticate(created.match.id, created.token);
+  assert.equal(created.match.model, 'bigai/GS1-4B');
+  service.submit(match, { index: 0, choice: 'D' }); await service.jobs.get(match.id).task;
+  const snapshot = service.snapshot(match);
+  assert.equal(calls, 1);
+  assert.equal(snapshot.current.phase, 'revealed');
+  assert.equal(snapshot.current.result.visualAssisted, false);
+  assert.equal(snapshot.scores.aiAccuracy, 100);
+});
 test('human-only practice reveals once without consuming a model slot and has no fake AI score', () => {
   let calls = 0;
   const service = make(async () => { calls++; return result('D'); }, [question], { maxConcurrent: 0 });

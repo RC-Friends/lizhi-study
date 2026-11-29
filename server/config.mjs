@@ -29,7 +29,9 @@ export function loadConfig(overrides = {}) {
       imageMaxTokens: Number(e.LLM_IMAGE_MAX_TOKENS || 32768), imageToolMaxTokens: Number(e.LLM_IMAGE_TOOL_MAX_TOKENS || 8192),
       imageTimeout: Number(e.LLM_IMAGE_TIMEOUT_MS || 300000), maxRetryTokens: Number(e.LLM_MAX_RETRY_TOKENS || 65536) },
     jev: { baseUrl: url(e.JEV_BASE_URL, 'https://api.typesafe.ai/v1'), key: e.JEV_API_KEY || e.TYPESAFE_API_KEY || '',
-      model: e.JEV_MODEL || 'jev-latest', timeout: Number(e.JEV_TIMEOUT_MS || 45000) },
+      model: e.JEV_MODEL || 'jev-latest', enabled: e.JEV_ENABLED === undefined ? true : flag(e.JEV_ENABLED),
+      authRequired: e.JEV_AUTH_REQUIRED === undefined ? true : flag(e.JEV_AUTH_REQUIRED),
+      vision: flag(e.JEV_VISION), timeout: Number(e.JEV_TIMEOUT_MS || 45000) },
     vision: { baseUrl: url(e.VISION_BASE_URL || e.LLM_BASE_URL), key: e.VISION_API_KEY || e.LLM_API_KEY || '',
       model: e.VISION_MODEL || e.LLM_MODEL || '', enabled: flag(e.VISION_ENABLED), timeout: Number(e.LLM_TIMEOUT_MS || 180000),
       reasoningEffort: e.VISION_REASONING_EFFORT || e.LLM_REASONING_EFFORT || '', maxTokens: Number(e.VISION_MAX_TOKENS || 8192),
@@ -66,12 +68,16 @@ export function loadConfig(overrides = {}) {
 }
 
 export function providerCatalog(config) {
+  const jev = config.jev || {};
+  const vision = config.vision || {};
   return {
     llm: { id: 'llm', name: '多模态 LLM', model: config.llm.model || '待配置',
       ready: Boolean(config.llm.key && config.llm.baseUrl && config.llm.model), vision: config.llm.vision,
       description: '先讲解，再通过工具锁定答案。支持已验证的图片模型。' },
-    jev: { id: 'jev', name: 'JEV 决策模型', model: config.jev.model,
-      ready: Boolean(config.jev.key), vision: Boolean(config.vision.enabled && config.vision.key && config.vision.model),
-      description: '原生结构化决策，展示选项概率。图片可由视觉助手转写。' },
+    jev: { id: 'jev', name: 'JEV 决策模型', model: jev.model || '待配置',
+      ready: Boolean(jev.enabled !== false && jev.baseUrl && jev.model && (jev.authRequired === false || jev.key)),
+      vision: Boolean(jev.vision || (vision.enabled && vision.key && vision.model)),
+      nativeVision: Boolean(jev.vision),
+      description: '原生结构化决策（兼容 TypeSafe JEV / BIGAI GS1），展示选项概率。支持原生看图或视觉助手转写。' },
   };
 }

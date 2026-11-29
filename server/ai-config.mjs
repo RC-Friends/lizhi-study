@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { HttpError } from './bank.mjs';
-import { streamCompletion } from './providers.mjs';
+import { streamCompletion, validateJevResponse } from './providers.mjs';
 import { createEmbeddings } from './embeddings.mjs';
 import { rerankDocuments } from './rerank.mjs';
 
@@ -12,10 +12,15 @@ const PRESETS = {
   moonshot: { baseUrl: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-32k' },
   custom: { baseUrl: '', model: '' },
 };
+const JEV_PRESETS = {
+  typesafe: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest', authRequired: true, vision: false },
+  gs1: { baseUrl: 'http://127.0.0.1:8000/v1', model: 'bigai/GS1-4B', authRequired: false, vision: false },
+  custom: { baseUrl: '', model: '', authRequired: true, vision: false },
+};
 export const MODEL_DEFAULTS = {
   llm: { baseUrl: '', apiKey: '', model: '', enabled: true, vision: false, timeout: 180000, maxTokens: 8192, toolMaxTokens: 2048,
     reasoningEffort: '', thinking: '', imageMaxTokens: 32768, imageToolMaxTokens: 8192, imageTimeout: 300000, maxRetryTokens: 65536 },
-  jev: { baseUrl: 'https://api.typesafe.ai/v1', apiKey: '', model: 'jev-latest', enabled: true, timeout: 45000 },
+  jev: { baseUrl: 'https://api.typesafe.ai/v1', apiKey: '', model: 'jev-latest', enabled: true, authRequired: true, vision: false, timeout: 45000 },
   vision: { baseUrl: '', apiKey: '', model: '', enabled: false, timeout: 180000, maxTokens: 8192, reasoningEffort: '', thinking: '' },
   embedding: { baseUrl: '', apiKey: '', model: '', enabled: false, authRequired: true, timeout: 30000, batchSize: 16, dimensions: 0, minSimilarity: 0.3 },
   rerank: { baseUrl: '', apiKey: '', model: '', enabled: false, authRequired: true, timeout: 15000, candidates: 20, minScore: 0.05 },
@@ -62,6 +67,13 @@ export function initialModelSettings(config, legacy = null) {
 }
 function upgradeModelSettings(value, config) {
   const providers = { ...value.providers }; let changed = false;
+  if (!providers.jev) { providers.jev = providerDefaults('jev', config.jev); changed = true; }
+  else {
+    const patch = {};
+    if (!own(providers.jev, 'authRequired')) patch.authRequired = true;
+    if (!own(providers.jev, 'vision')) patch.vision = false;
+    if (Object.keys(patch).length) { providers.jev = { ...providers.jev, ...patch }; changed = true; }
+  }
   for (const name of ['embedding', 'rerank']) {
     if (!providers[name]) { providers[name] = providerDefaults(name, config[name]); changed = true; }
     else if (!own(providers[name], 'authRequired')) { providers[name] = { ...providers[name], authRequired: true }; changed = true; }
@@ -113,7 +125,7 @@ export class AiConfigService {
       const { apiKey, ...visible } = value;
       return [name, { ...visible, hasKey: Boolean(apiKey), keyTail: apiKey.slice(-4) }];
     }));
-    return { providers, revision: this.stored.revision, updatedAt: this.stored.updatedAt, presets: PRESETS };
+    return { providers, revision: this.stored.revision, updatedAt: this.stored.updatedAt, presets: PRESETS, jevPresets: JEV_PRESETS };
   }
   patched(input = {}) {
     if (own(input, 'apiKey') && input.apiKey !== undefined && typeof input.apiKey !== 'string') throw new HttpError(400, 'API Key 必须为字符串。');
@@ -158,10 +170,13 @@ export class AiConfigService {
         return { ok: true, latencyMs: Date.now() - started, reply: `重排接口已响应 · 校验 ${ranking.length} 个片段` };
       }
       if (provider === 'jev') {
-        const response = await fetch(`${next.baseUrl}/systemone`, { method: 'POST', headers: { Authorization: `Bearer ${next.apiKey}`, 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(20000), body: JSON.stringify({ model: next.model, state: { prompt: '选择 A 以确认连接。' }, questions: { answer: { type: 'choice', instructions: '选择 A。', criteria: { A: '连接成功', B: '其他' } } } }) });
+        const headers = { 'Content-Type': 'application/json', ...(next.authRequired !== false && next.apiKey ? { Authorization: `Bearer ${next.apiKey}` } : {}) };
+        const criteria = { A: '连接成功', B: '其他' };
+        const response = await fetch(`${next.baseUrl}/systemone`, { method: 'POST', headers,
+          signal: AbortSignal.timeout(20000), body: JSON.stringify({ model: next.model, state: { prompt: '选择 A 以确认连接。' }, questions: { answer: { type: 'choice', instructions: '选择 A。', criteria } } }) });
         if (!response.ok) { await response.body?.cancel(); throw new Error(`连接失败（HTTP ${response.status}）。`); }
-        await response.body?.cancel(); return { ok: true, latencyMs: Date.now() - started, reply: 'JEV 接口已响应' };
+        const verified = validateJevResponse(await response.json(), criteria);
+        return { ok: true, latencyMs: Date.now() - started, reply: verified.model ? `JEV 接口已响应 · ${verified.model}` : 'JEV 接口已响应' };
       }
       let text = '';
       await streamCompletion({ ...next, key: next.apiKey, timeout: 20000 }, { messages: [{ role: 'user', content: '回复“连接成功”四个字。' }], max_tokens: 32, temperature: 0 },
